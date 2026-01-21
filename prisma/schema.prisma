@@ -1,0 +1,86 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  username  String
+  avatarUrl String?
+
+  createdAt DateTime @default(now())
+
+  roomsOwned      Room[]
+  participations  RoomParticipant[]
+  results         RaceResult[]
+  stats           UserStats?
+}
+
+model Room {
+  id String @id @default(uuid())
+
+  roomKey   String @unique
+  wordCount Int            // 10, 20, 30
+  isStarted Boolean @default(false)
+  isEnded   Boolean @default(false)
+
+  ownerId String
+  owner   User @relation(fields: [ownerId], references: [id])
+
+  createdAt DateTime @default(now())
+  startedAt DateTime?
+  endedAt   DateTime?
+
+  participants RoomParticipant[]
+  results      RaceResult[]
+}
+
+model RoomParticipant {
+  id String @id @default(uuid())
+
+  userId String
+  roomId String
+
+  joinedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+  room Room @relation(fields: [roomId], references: [id])
+
+  @@unique([userId, roomId])
+}
+
+model RaceResult {
+  id String @id @default(uuid())
+
+  userId String
+  roomId String
+
+  wpm        Int
+  accuracy   Float
+  timeTaken Int     // seconds
+  position   Int
+
+  finishedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+  room Room @relation(fields: [roomId], references: [id])
+
+  @@unique([userId, roomId])
+}
+
+model UserStats {
+  id String @id @default(uuid())
+
+  userId String @unique
+
+  totalRaces Int   @default(0)
+  averageWpm Float @default(0)
+  bestWpm    Int   @default(0)
+
+  user User @relation(fields: [userId], references: [id])
+}
