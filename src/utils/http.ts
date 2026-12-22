@@ -41,4 +41,9 @@ export class HttpError extends Error {
   static notFound(message = "Route not found") {
     return new HttpError(404, message);
   }
+
+  /** Something this server depends on is down. Trying again later can work. */
+  static unavailable(message = "This is not available right now. Try again in a moment.") {
+    return new HttpError(503, message);
+  }
 }

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/prisma.js";
 import type { FinishedRace } from "./raceRoom.js";
 
@@ -13,7 +15,29 @@ export interface RecentRace {
   wpm: number;
 }
 
-export async function saveRace({ results, ...race }: FinishedRace): Promise<void> {
+const RETRY_DELAYS_MS = [2_000, 10_000, 30_000];
+
+/** Saves a race, trying again for a while when the database is not answering. */
+export async function saveRace(
+  race: FinishedRace,
+  insert: typeof insertRace = insertRace
+): Promise<void> {
+  const id = randomUUID(); // the same every time, so a retry can't save it twice
+  for (const delay of [...RETRY_DELAYS_MS, null]) {
+    try {
+      return await insert(id, race);
+    } catch (err) {
+      const alreadySaved =
+        err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
+      if (alreadySaved) return;
+      if (delay === null) throw err;
+      console.warn(`Could not save a race, trying again in ${delay / 1000}s`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+async function insertRace(id: string, { results, ...race }: FinishedRace): Promise<void> {
   await prisma.$transaction([
     ...results.map(({ user: { id, name, isGuest } }) =>
       prisma.user.upsert({
@@ -24,6 +48,7 @@ export async function saveRace({ results, ...race }: FinishedRace): Promise<void
     ),
     prisma.race.create({
       data: {
+        id,
         ...race,
         results: {
           create: results.map(({ user, place, wpm, stats }) => ({

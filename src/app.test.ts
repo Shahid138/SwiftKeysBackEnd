@@ -1,7 +1,8 @@
+import { Prisma } from "@prisma/client";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import app from "./app.js";
-import type { RecentRace } from "./modules/races/races.repository.js";
+import { recentRaces, type RecentRace } from "./modules/races/races.repository.js";
 
 const USER = { id: "u1", name: "Sam", isGuest: false };
 const RACE: RecentRace = { id: "r1", date: 1, against: ["Kim"], place: 1, players: 2, wpm: 60 };
@@ -10,7 +11,7 @@ vi.mock("./modules/auth/verifyToken.js", () => ({
   verifyToken: async (token: string) => (token === "good" ? USER : null),
 }));
 vi.mock("./modules/races/races.repository.js", () => ({
-  recentRaces: async (userId: string) => (userId === USER.id ? [RACE] : []),
+  recentRaces: vi.fn(async () => [RACE]),
 }));
 
 describe("GET /health", () => {
@@ -65,6 +66,14 @@ describe("signed in", () => {
 });
 
 describe("errors", () => {
+  it("returns 503 with a message when the database is down", async () => {
+    const down = new Prisma.PrismaClientInitializationError("secret-host refused", "5.9.1");
+    vi.mocked(recentRaces).mockRejectedValueOnce(down);
+    const res = await request(app).get("/api/races/recent").set("Authorization", "Bearer good");
+    expect(res.status).toBe(503);
+    expect(res.body.message).toBe("The database is not answering. Try again in a moment.");
+  });
+
   it("returns 404 JSON for unknown routes", async () => {
     const res = await request(app).get("/nope");
     expect(res.status).toBe(404);

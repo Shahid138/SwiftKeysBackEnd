@@ -3,7 +3,7 @@ import type { Server as HttpServer } from "node:http";
 import { Server, type DefaultEventsMap, type Socket } from "socket.io";
 import { env } from "../../config/env.js";
 import type { AuthUser } from "../../types/global.js";
-import { fail, ok, type ErrorBody, type SuccessBody } from "../../utils/http.js";
+import { fail, HttpError, ok, type ErrorBody, type SuccessBody } from "../../utils/http.js";
 import { verifyToken } from "../auth/verifyToken.js";
 import {
   RaceRoom,
@@ -60,6 +60,9 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
   const io = new Server<ClientEvents, ServerEvents, DefaultEventsMap, SocketData>(server, {
     cors: { origin: env.CLIENT_ORIGINS },
     maxHttpBufferSize: 10_000,
+    // Notice a silently lost connection within about 18 seconds, not 45.
+    pingInterval: 10_000,
+    pingTimeout: 8_000,
   });
   const rooms = new Map<string, RaceRoom>();
   const pendingProgress = new Map<RaceRoom, NodeJS.Timeout>();
@@ -114,10 +117,14 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
 
   io.use(async (socket, next) => {
     const token: unknown = socket.handshake.auth.token;
-    const user = typeof token === "string" ? await verifyToken(token) : null;
-    if (!user) return next(new Error("Sign in again to race friends."));
-    socket.data.user = user;
-    next();
+    try {
+      const user = typeof token === "string" ? await verifyToken(token) : null;
+      if (!user) return next(new Error("Sign in again to race friends."));
+      socket.data.user = user;
+      next();
+    } catch (err) {
+      next(new Error(err instanceof HttpError ? err.message : "Something went wrong."));
+    }
   });
 
   io.on("connection", (socket) => {
