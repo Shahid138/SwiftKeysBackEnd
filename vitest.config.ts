@@ -8,7 +8,7 @@ export default defineConfig({
     env: {
       PORT: "4000",
       DATABASE_URL: "postgresql://test:test@localhost:5432/test",
-      JWT_SECRET: "test-secret",
+      FIREBASE_PROJECT_ID: "test-project",
     },
   },
 });

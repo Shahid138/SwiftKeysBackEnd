@@ -1,0 +1,176 @@
+import { randomInt } from "node:crypto";
+import type { Server as HttpServer } from "node:http";
+import { Server, type DefaultEventsMap, type Socket } from "socket.io";
+import { env } from "../../config/env.js";
+import type { AuthUser } from "../../types/global.js";
+import { fail, ok, type ErrorBody, type SuccessBody } from "../../utils/http.js";
+import { verifyToken } from "../auth/verifyToken.js";
+import {
+  RaceRoom,
+  RoomError,
+  type FinishedRace,
+  type FinishStats,
+  type PlayerView,
+  type RoomView,
+} from "./raceRoom.js";
+import { isRaceText } from "./raceText.js";
+
+type Reply = (result: SuccessBody<string> | ErrorBody) => void;
+
+/** Everything a client sends is unchecked, so the arguments are unknown. */
+interface ClientEvents {
+  "room:create": (text: unknown, reply: unknown) => void;
+  "room:join": (code: unknown, reply: unknown) => void;
+  "room:ready": (ready: unknown) => void;
+  "room:text": (text: unknown) => void;
+  "room:lobby": () => void;
+  "race:start": () => void;
+  "race:rematch": () => void;
+  "race:progress": (progress: unknown) => void;
+  "race:finish": (stats: unknown) => void;
+}
+
+interface ServerEvents {
+  room: (room: RoomView) => void;
+  progress: (players: PlayerView[]) => void;
+}
+
+interface SocketData {
+  user: AuthUser;
+  room?: RaceRoom;
+}
+
+type RaceSocket = Socket<ClientEvents, ServerEvents, DefaultEventsMap, SocketData>;
+
+const CODE_LENGTH = 5;
+const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no lookalikes
+const PROGRESS_INTERVAL_MS = 100;
+
+const percent = (value: unknown) =>
+  typeof value === "number" && value >= 0 && value <= 100 ? value : 0;
+
+function toFinishStats(value: unknown): FinishStats {
+  const v = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const raw = typeof v.raw === "number" && v.raw >= 0 && v.raw <= 1000 ? v.raw : 0;
+  return { raw, accuracy: percent(v.accuracy), consistency: percent(v.consistency) };
+}
+
+/** Runs the race rooms over Socket.IO. Rooms are lost when the server restarts. */
+export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) => Promise<void>) {
+  const io = new Server<ClientEvents, ServerEvents, DefaultEventsMap, SocketData>(server, {
+    cors: { origin: env.CLIENT_ORIGINS },
+    maxHttpBufferSize: 10_000,
+  });
+  const rooms = new Map<string, RaceRoom>();
+  const pendingProgress = new Map<RaceRoom, NodeJS.Timeout>();
+
+  const sendRoom = (room: RaceRoom) => {
+    clearTimeout(pendingProgress.get(room)); // the whole room includes distances
+    pendingProgress.delete(room);
+    for (const { sockets, view } of room.views()) {
+      if (sockets.length) io.to(sockets).emit("room", view);
+    }
+  };
+
+  /** Groups steps from all players, so fast typing does not flood the room. */
+  const sendProgress = (room: RaceRoom) => {
+    if (pendingProgress.has(room)) return;
+    const timer = setTimeout(() => {
+      pendingProgress.delete(room);
+      const sockets = room.views().flatMap((v) => v.sockets);
+      if (sockets.length) io.to(sockets).emit("progress", room.playerViews());
+    }, PROGRESS_INTERVAL_MS);
+    pendingProgress.set(room, timer);
+  };
+
+  const newCode = (): string => {
+    const code = Array.from(
+      { length: CODE_LENGTH },
+      () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]
+    ).join("");
+    return rooms.has(code) ? newCode() : code;
+  };
+
+  const enter = (socket: RaceSocket, room: RaceRoom) => {
+    const { user, room: current } = socket.data;
+    if (current && current !== room) {
+      current.disconnect(user.id, socket.id, true);
+      socket.data.room = undefined;
+    }
+    room.join(user, socket.id);
+    socket.data.room = room;
+  };
+
+  /** Answers the caller, turning expected problems into a message for the player. */
+  const answer = (reply: unknown, action: () => string) => {
+    const send: Reply = typeof reply === "function" ? (reply as Reply) : () => {};
+    try {
+      send(ok(action()));
+    } catch (err) {
+      if (!(err instanceof RoomError)) console.error("Race room error:", err);
+      send(fail(err instanceof RoomError ? err.message : "Something went wrong."));
+    }
+  };
+
+  io.use(async (socket, next) => {
+    const token: unknown = socket.handshake.auth.token;
+    const user = typeof token === "string" ? await verifyToken(token) : null;
+    if (!user) return next(new Error("Sign in again to race friends."));
+    socket.data.user = user;
+    next();
+  });
+
+  io.on("connection", (socket) => {
+    const userId = socket.data.user.id;
+
+    socket.on("room:create", (text, reply) =>
+      answer(reply, () => {
+        if (!isRaceText(text)) throw new RoomError("Pick a race text first.");
+        const room = new RaceRoom(newCode(), text, {
+          onChange: sendRoom,
+          onProgress: sendProgress,
+          onRaceOver: (race) => {
+            saveRace(race).catch((err: unknown) => console.error("Could not save a race:", err));
+          },
+          onEmpty: (empty) => {
+            clearTimeout(pendingProgress.get(empty));
+            pendingProgress.delete(empty);
+            rooms.delete(empty.code);
+          },
+        });
+        rooms.set(room.code, room);
+        enter(socket, room);
+        return room.code;
+      })
+    );
+
+    socket.on("room:join", (code, reply) =>
+      answer(reply, () => {
+        const room = typeof code === "string" ? rooms.get(code) : undefined;
+        if (!room) throw new RoomError("There is no room with this code. Check it and try again.");
+        enter(socket, room);
+        return room.code;
+      })
+    );
+
+    socket.on("room:ready", (ready) => socket.data.room?.setReady(userId, ready === true));
+    socket.on("room:text", (text) => {
+      if (isRaceText(text)) socket.data.room?.setText(userId, text);
+    });
+    socket.on("room:lobby", () => socket.data.room?.returnToLobby(userId));
+    socket.on("race:start", () => socket.data.room?.start(userId));
+    socket.on("race:rematch", () => socket.data.room?.rematch(userId));
+    socket.on("race:progress", (progress) => {
+      if (Number.isFinite(progress)) socket.data.room?.setProgress(userId, progress as number);
+    });
+    socket.on("race:finish", (stats) => socket.data.room?.finish(userId, toFinishStats(stats)));
+
+    socket.on("disconnect", (reason) => {
+      // The client disconnects itself when the person leaves the room.
+      const onPurpose = reason === "client namespace disconnect";
+      socket.data.room?.disconnect(userId, socket.id, onPurpose);
+    });
+  });
+
+  return io;
+}

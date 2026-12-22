@@ -1,7 +1,10 @@
-/** The user attached to a request by the auth middleware. */
+/** The signed-in person, from their Firebase ID token. */
 interface AuthUser {
+  /** Firebase uid. A guest who creates an account keeps theirs. */
   id: string;
-  email: string;
+  /** The name other players see. */
+  name: string;
+  isGuest: boolean;
 }
 
 declare global {

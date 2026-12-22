@@ -7,80 +7,45 @@ datasource db {
   directUrl = env("DIRECT_DATABASE_URL")
 }
 
+/// Someone who has finished a race. The id is their Firebase uid.
 model User {
-  id        String   @id @default(uuid())
-  email     String   @unique
-  username  String
-  avatarUrl String?
-
+  id        String   @id
+  name      String
+  isGuest   Boolean  @default(false)
   createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  roomsOwned      Room[]
-  participations  RoomParticipant[]
-  results         RaceResult[]
-  stats           UserStats?
+  results RaceResult[]
 }
 
-model Room {
-  id String @id @default(uuid())
+/// A race that is over. Open rooms live in the server's memory.
+model Race {
+  id         String   @id @default(uuid())
+  roomCode   String
+  textType   String // "words-25", "quote-short"...
+  text       String
+  source     String?
+  startedAt  DateTime
+  finishedAt DateTime
 
-  roomKey   String @unique
-  wordCount Int            // 10, 20, 30
-  isStarted Boolean @default(false)
-  isEnded   Boolean @default(false)
-
-  ownerId String
-  owner   User @relation(fields: [ownerId], references: [id])
-
-  createdAt DateTime @default(now())
-  startedAt DateTime?
-  endedAt   DateTime?
-
-  participants RoomParticipant[]
-  results      RaceResult[]
-}
-
-model RoomParticipant {
-  id String @id @default(uuid())
-
-  userId String
-  roomId String
-
-  joinedAt DateTime @default(now())
-
-  user User @relation(fields: [userId], references: [id])
-  room Room @relation(fields: [roomId], references: [id])
-
-  @@unique([userId, roomId])
+  results RaceResult[]
 }
 
 model RaceResult {
-  id String @id @default(uuid())
-
+  id     String @id @default(uuid())
+  raceId String
   userId String
-  roomId String
 
-  wpm        Int
-  accuracy   Float
-  timeTaken Int     // seconds
-  position   Int
+  /// 1 for the winner. Null for people who left or ran out of time.
+  place       Int?
+  wpm         Int
+  raw         Float?
+  accuracy    Float?
+  consistency Float?
 
-  finishedAt DateTime @default(now())
+  race Race @relation(fields: [raceId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  user User @relation(fields: [userId], references: [id])
-  room Room @relation(fields: [roomId], references: [id])
-
-  @@unique([userId, roomId])
-}
-
-model UserStats {
-  id String @id @default(uuid())
-
-  userId String @unique
-
-  totalRaces Int   @default(0)
-  averageWpm Float @default(0)
-  bestWpm    Int   @default(0)
-
-  user User @relation(fields: [userId], references: [id])
+  @@unique([raceId, userId])
+  @@index([userId])
 }

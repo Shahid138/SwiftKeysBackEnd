@@ -20,5 +20,10 @@ function requiredPort(key: string): number {
 export const env = {
   PORT: requiredPort("PORT"),
   DATABASE_URL: required("DATABASE_URL"),
-  JWT_SECRET: required("JWT_SECRET"),
+  FIREBASE_PROJECT_ID: required("FIREBASE_PROJECT_ID"),
+  /** Web addresses allowed to call this server. Empty in development. */
+  CLIENT_ORIGINS: (process.env.CLIENT_ORIGIN ?? "")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/$/, ""))
+    .filter(Boolean),
 } as const;
