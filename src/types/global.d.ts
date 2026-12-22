@@ -1,24 +1,15 @@
-import "express";
-
-declare module "express-serve-static-core" {
-  interface Request {
-    user?: {
-      id: string;
-      email: string;
-    };
-  }
+/** The user attached to a request by the auth middleware. */
+interface AuthUser {
+  id: string;
+  email: string;
 }
 
 declare global {
   namespace Express {
-    // Keep namespace augmentation for any libs that still rely on it
     interface Request {
-      user?: {
-        id: string;
-        email: string;
-      };
+      user?: AuthUser;
     }
   }
 }
 
-export {};
+export type { AuthUser };

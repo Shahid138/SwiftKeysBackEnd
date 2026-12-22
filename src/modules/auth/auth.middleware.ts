@@ -1,42 +1,36 @@
-import { Request, Response, NextFunction } from "express";
+import type { RequestHandler } from "express";
 import jwt from "jsonwebtoken";
-import { env } from "../../config/env";
+import { env } from "../../config/env.js";
+import { HttpError } from "../../utils/http.js";
+import type { AuthUser } from "../../types/global.js";
 
-interface JwtPayload {
-  sub: string;
-  email: string;
+/** Reads `Authorization: Bearer <token>` and returns the token, if any. */
+function bearerToken(header: string | undefined): string | null {
+  if (!header?.startsWith("Bearer ")) return null;
+  const token = header.slice("Bearer ".length).trim();
+  return token || null;
 }
 
-interface RequestWithUser extends Request {
-  user?: {
-    id: string;
-    email: string;
-  };
-}
-
-export function authMiddleware(
-  req: RequestWithUser,
-  _res: Response,
-  next: NextFunction
-) {
-  const authHeader = req.headers.authorization;
-
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    throw new Error("Authentication required");
-  }
-
-  const token = authHeader.split(" ")[1];
-
+/** Verifies the token and returns the user it belongs to, or null if invalid. */
+function verifyToken(token: string): AuthUser | null {
   try {
-    const decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
-
-    req.user = {
-      id: decoded.sub,
-      email: decoded.email,
-    };
-
-    next();
+    const payload = jwt.verify(token, env.JWT_SECRET);
+    if (typeof payload === "string" || typeof payload.sub !== "string") return null;
+    if (typeof payload.email !== "string") return null;
+    return { id: payload.sub, email: payload.email };
   } catch {
-    throw new Error("Invalid or expired token");
+    return null; // expired, malformed or wrongly signed
   }
 }
+
+/** Rejects the request with 401 unless it carries a valid JWT; sets `req.user`. */
+export const requireAuth: RequestHandler = (req, _res, next) => {
+  const token = bearerToken(req.headers.authorization);
+  if (!token) throw HttpError.unauthorized();
+
+  const user = verifyToken(token);
+  if (!user) throw HttpError.unauthorized("Invalid or expired token");
+
+  req.user = user;
+  next();
+};

@@ -1,25 +1,20 @@
 import express from "express";
-import { errorMiddleware } from "./middleware/error.middleware";
-import routes from "./routes/routes";
+import { errorHandler, notFoundHandler } from "./middleware/error.js";
+import routes from "./routes.js";
+import { ok } from "./utils/http.js";
 
 const app = express();
 
 app.use(express.json());
-app.use("/api", routes);
 
 app.get("/health", (_req, res) => {
-  res.status(200).json({ status: "ok" });
+  res.json(ok({ status: "ok" }));
 });
 
-// 404 handler (must be BEFORE error middleware)
-app.use((_req, res) => {
-  res.status(404).json({
-    success: false,
-    message: "Route not found",
-  });
-});
+app.use("/api", routes);
 
-// Global error handler (LAST)
-app.use(errorMiddleware);
+// Order matters: 404 after every route, error handler last.
+app.use(notFoundHandler);
+app.use(errorHandler);
 
 export default app;
