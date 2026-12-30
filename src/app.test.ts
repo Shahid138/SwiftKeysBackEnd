@@ -5,10 +5,15 @@ import app from "./app.js";
 import { recentRaces, type RecentRace } from "./modules/races/races.repository.js";
 
 const USER = { id: "u1", name: "Sam", isGuest: false };
+const GUEST = { id: "g1", name: "Guest", isGuest: true };
 const RACE: RecentRace = { id: "r1", date: 1, against: ["Kim"], place: 1, players: 2, wpm: 60 };
 
 vi.mock("./modules/auth/verifyToken.js", () => ({
-  verifyToken: async (token: string) => (token === "good" ? USER : null),
+  verifyToken: async (token: string) =>
+    token === "good" ? USER : token === "guest" ? GUEST : null,
+}));
+vi.mock("./modules/results/results.repository.js", () => ({
+  syncResults: vi.fn(async () => ({ results: [], days: {}, clearedAt: null, cursor: 1 })),
 }));
 vi.mock("./modules/races/races.repository.js", () => ({
   recentRaces: vi.fn(async () => [RACE]),
@@ -62,6 +67,15 @@ describe("signed in", () => {
   it("returns their recent races", async () => {
     const res = await request(app).get("/api/races/recent").set("Authorization", "Bearer good");
     expect(res.body).toEqual({ success: true, data: { races: [RACE] } });
+  });
+});
+
+describe.each(["/api/results/sync"])("POST %s", (path) => {
+  it("needs an account", async () => {
+    expect((await request(app).post(path)).status).toBe(401);
+    const res = await request(app).post(path).set("Authorization", "Bearer guest");
+    expect(res.status).toBe(403);
+    expect(res.body.message).toBe("Create an account to save this.");
   });
 });
 

@@ -38,6 +38,10 @@ export class HttpError extends Error {
     return new HttpError(401, message);
   }
 
+  static forbidden(message = "Not allowed") {
+    return new HttpError(403, message);
+  }
+
   static notFound(message = "Route not found") {
     return new HttpError(404, message);
   }

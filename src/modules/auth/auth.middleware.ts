@@ -20,3 +20,9 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
   req.user = user;
   next();
 };
+
+/** Rejects guests with 403. Use after requireAuth. */
+export const requireAccount: RequestHandler = (req, _res, next) => {
+  if (req.user?.isGuest) throw HttpError.forbidden("Create an account to save this.");
+  next();
+};

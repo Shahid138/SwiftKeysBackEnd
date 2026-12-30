@@ -7,7 +7,7 @@ datasource db {
   directUrl = env("DIRECT_DATABASE_URL")
 }
 
-/// Someone who has finished a race. The id is their Firebase uid.
+/// Someone with a saved race, test or daily score. The id is their Firebase uid.
 model User {
   id        String   @id
   name      String
@@ -15,7 +15,12 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  results RaceResult[]
+  /// Tests up to this moment were deleted by the person. Devices that still have them drop them.
+  historyClearedAt DateTime?
+
+  results      RaceResult[]
+  tests        TestResult[]
+  dailyResults DailyResult[]
 }
 
 /// A race that is over. Open rooms live in the server's memory.
@@ -27,6 +32,8 @@ model Race {
   source     String?
   startedAt  DateTime
   finishedAt DateTime
+  /// Names of the bots that took part.
+  bots       String[] @default([])
 
   results RaceResult[]
 }
@@ -48,4 +55,48 @@ model RaceResult {
 
   @@unique([raceId, userId])
   @@index([userId])
+}
+
+/// A typing test, copied from the person's device so their other devices can show it.
+model TestResult {
+  userId String
+  /// Made on the device, so it is only unique per person.
+  id     String
+
+  date        DateTime
+  /// The date where the person was, "2026-12-30". Streaks count these.
+  day         String
+  configKey   String
+  label       String
+  wpm         Float
+  raw         Float
+  accuracy    Float
+  consistency Float
+  duration    Float
+  chars       Json
+  keys        Json?
+
+  /// When it reached the server. Devices ask for what is new since their last visit.
+  savedAt DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, id])
+  @@index([userId, savedAt])
+  @@index([userId, date])
+}
+
+/// Someone's best run of one daily challenge.
+model DailyResult {
+  /// UTC date, "2026-12-30".
+  day        String
+  userId     String
+  wpm        Float
+  accuracy   Float
+  achievedAt DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([day, userId])
+  @@index([day, wpm])
 }

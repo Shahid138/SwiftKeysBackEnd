@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/prisma.js";
+import { upsertUser } from "../users/users.repository.js";
 import type { FinishedRace } from "./raceRoom.js";
 
 const RECENT_LIMIT = 10;
@@ -39,13 +40,7 @@ export async function saveRace(
 
 async function insertRace(id: string, { results, ...race }: FinishedRace): Promise<void> {
   await prisma.$transaction([
-    ...results.map(({ user: { id, name, isGuest } }) =>
-      prisma.user.upsert({
-        where: { id },
-        create: { id, name, isGuest },
-        update: { name, isGuest },
-      })
-    ),
+    ...results.map(({ user }) => upsertUser(user)),
     prisma.race.create({
       data: {
         id,
