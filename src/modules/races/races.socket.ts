@@ -5,6 +5,7 @@ import { env } from "../../config/env.js";
 import type { AuthUser } from "../../types/global.js";
 import { fail, HttpError, ok, type ErrorBody, type SuccessBody } from "../../utils/http.js";
 import { verifyToken } from "../auth/verifyToken.js";
+import { isBotLevel } from "./bots.js";
 import {
   RaceRoom,
   RoomError,
@@ -13,7 +14,7 @@ import {
   type PlayerView,
   type RoomView,
 } from "./raceRoom.js";
-import { isRaceText } from "./raceText.js";
+import { isRaceText, type RaceText } from "./raceText.js";
 
 type Reply = (result: SuccessBody<string> | ErrorBody) => void;
 
@@ -21,6 +22,9 @@ type Reply = (result: SuccessBody<string> | ErrorBody) => void;
 interface ClientEvents {
   "room:create": (text: unknown, reply: unknown) => void;
   "room:join": (code: unknown, reply: unknown) => void;
+  "match:find": (nothing: unknown, reply: unknown) => void;
+  "bot:add": (level: unknown) => void;
+  "bot:remove": (playerId: unknown) => void;
   "room:ready": (ready: unknown) => void;
   "room:text": (text: unknown) => void;
   "room:lobby": () => void;
@@ -45,6 +49,8 @@ type RaceSocket = Socket<ClientEvents, ServerEvents, DefaultEventsMap, SocketDat
 const CODE_LENGTH = 5;
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no lookalikes
 const PROGRESS_INTERVAL_MS = 100;
+/** Short texts, so a quick match stays quick. */
+const MATCH_TEXTS: RaceText[] = ["words-25", "quote-medium"];
 
 const percent = (value: unknown) =>
   typeof value === "number" && value >= 0 && value <= 100 ? value : 0;
@@ -94,6 +100,28 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
     return rooms.has(code) ? newCode() : code;
   };
 
+  const openRoom = (text: RaceText, open = false): RaceRoom => {
+    const room = new RaceRoom(
+      newCode(),
+      text,
+      {
+        onChange: sendRoom,
+        onProgress: sendProgress,
+        onRaceOver: (race) => {
+          saveRace(race).catch((err: unknown) => console.error("Could not save a race:", err));
+        },
+        onEmpty: (empty) => {
+          clearTimeout(pendingProgress.get(empty));
+          pendingProgress.delete(empty);
+          rooms.delete(empty.code);
+        },
+      },
+      open
+    );
+    rooms.set(room.code, room);
+    return room;
+  };
+
   const enter = (socket: RaceSocket, room: RaceRoom) => {
     const { user, room: current } = socket.data;
     if (current && current !== room) {
@@ -133,19 +161,7 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
     socket.on("room:create", (text, reply) =>
       answer(reply, () => {
         if (!isRaceText(text)) throw new RoomError("Pick a race text first.");
-        const room = new RaceRoom(newCode(), text, {
-          onChange: sendRoom,
-          onProgress: sendProgress,
-          onRaceOver: (race) => {
-            saveRace(race).catch((err: unknown) => console.error("Could not save a race:", err));
-          },
-          onEmpty: (empty) => {
-            clearTimeout(pendingProgress.get(empty));
-            pendingProgress.delete(empty);
-            rooms.delete(empty.code);
-          },
-        });
-        rooms.set(room.code, room);
+        const room = openRoom(text);
         enter(socket, room);
         return room.code;
       })
@@ -160,6 +176,21 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
       })
     );
 
+    socket.on("match:find", (_nothing, reply) =>
+      answer(reply, () => {
+        const waiting = [...rooms.values()].find((r) => r.hasOpenSeat && r !== socket.data.room);
+        const room = waiting ?? openRoom(MATCH_TEXTS[randomInt(MATCH_TEXTS.length)], true);
+        enter(socket, room);
+        return room.code;
+      })
+    );
+
+    socket.on("bot:add", (level) => {
+      if (isBotLevel(level)) socket.data.room?.addBot(userId, level);
+    });
+    socket.on("bot:remove", (playerId) => {
+      if (typeof playerId === "string") socket.data.room?.removeBot(userId, playerId);
+    });
     socket.on("room:ready", (ready) => socket.data.room?.setReady(userId, ready === true));
     socket.on("room:text", (text) => {
       if (isRaceText(text)) socket.data.room?.setText(userId, text);

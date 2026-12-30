@@ -72,3 +72,23 @@ it("answers bad requests with a message and survives nonsense", async () => {
   ann.emit("race:progress", "fast");
   expect(await ann.emitWithAck("room:create", "words-25")).toMatchObject({ success: true });
 });
+
+it("puts people who ask for a quick match in the same room", async () => {
+  const [ann, ben] = [client("ann"), client("ben")];
+  const found = await ann.emitWithAck("match:find", null);
+  expect(found.success).toBe(true);
+  expect(await ben.emitWithAck("match:find", null)).toEqual(found);
+  // A private room is never handed out.
+  const cat = client("cat");
+  const own = await cat.emitWithAck("room:create", "words-25");
+  expect(await client("dan").emitWithAck("match:find", null)).not.toEqual(own);
+});
+
+it("adds a bot to race alone", async () => {
+  const ann = client("ann");
+  await ann.emitWithAck("room:create", "words-25");
+  const joined = roomWhere(ann, (r) => r.players.length === 2);
+  ann.emit("bot:add", "impossible");
+  ann.emit("bot:add", "medium");
+  expect((await joined).players[1]).toMatchObject({ bot: true, ready: true });
+});

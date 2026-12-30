@@ -69,9 +69,12 @@ export async function recentRaces(userId: string): Promise<RecentRace[]> {
   return rows.map(({ race, place, wpm }) => ({
     id: race.id,
     date: race.finishedAt.getTime(),
-    against: race.results.filter((r) => r.userId !== userId).map((r) => r.user.name),
+    against: [
+      ...race.results.filter((r) => r.userId !== userId).map((r) => r.user.name),
+      ...race.bots,
+    ],
     place: place!,
-    players: race.results.length,
+    players: race.results.length + race.bots.length,
     wpm,
   }));
 }
