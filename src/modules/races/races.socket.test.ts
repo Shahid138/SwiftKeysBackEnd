@@ -92,3 +92,14 @@ it("adds a bot to race alone", async () => {
   ann.emit("bot:add", "medium");
   expect((await joined).players[1]).toMatchObject({ bot: true, ready: true });
 });
+
+it("stops someone who keeps guessing room codes", async () => {
+  const ann = client("ann");
+  for (let i = 0; i < 20; i++) await ann.emitWithAck("room:join", "ZZZZZ");
+  const reply = await ann.emitWithAck("room:create", "words-25");
+  expect(reply).toMatchObject({ success: false, message: expect.stringMatching(/Try again in/) });
+  // Everyone else can go on.
+  expect(await client("ben").emitWithAck("room:create", "words-25")).toMatchObject({
+    success: true,
+  });
+});

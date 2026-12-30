@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { ok } from "../../utils/http.js";
+import { limitPerMinute } from "../../utils/rateLimit.js";
 import { optionalAuth, requireAccount, requireAuth } from "../auth/auth.middleware.js";
 import { finishAttempt, startAttempt } from "./attempts.js";
 import { leaderboard, saveScore } from "./daily.repository.js";
@@ -14,12 +15,12 @@ router.get("/", optionalAuth, async (req, res) => {
 });
 
 /** POST /api/daily/start — starts the server's clock for a run that counts. */
-router.post("/start", requireAuth, requireAccount, (req, res) => {
+router.post("/start", requireAuth, requireAccount, limitPerMinute(30), (req, res) => {
   res.json(ok(startAttempt(req.user!.id)));
 });
 
 /** POST /api/daily/finish — body { keys: [[ms, 0 or 1], ...] }. */
-router.post("/finish", requireAuth, requireAccount, async (req, res) => {
+router.post("/finish", requireAuth, requireAccount, limitPerMinute(30), async (req, res) => {
   const user = req.user!;
   const score = finishAttempt(user.id, (req.body as { keys?: unknown } | undefined)?.keys);
   await saveScore(user, score);

@@ -46,6 +46,10 @@ export class HttpError extends Error {
     return new HttpError(404, message);
   }
 
+  static tooMany(message = "That was a lot at once. Wait a minute and try again.") {
+    return new HttpError(429, message);
+  }
+
   /** Something this server depends on is down. Trying again later can work. */
   static unavailable(message = "This is not available right now. Try again in a moment.") {
     return new HttpError(503, message);

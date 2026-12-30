@@ -21,6 +21,8 @@ export const env = {
   PORT: requiredPort("PORT"),
   DATABASE_URL: required("DATABASE_URL"),
   FIREBASE_PROJECT_ID: required("FIREBASE_PROJECT_ID"),
+  /** Proxies in front of this server. The caller's address is read from that far back. */
+  TRUST_PROXY: Number(process.env.TRUST_PROXY ?? 0) || 0,
   /** Web addresses allowed to call this server. Empty in development. */
   CLIENT_ORIGINS: (process.env.CLIENT_ORIGIN ?? "")
     .split(",")

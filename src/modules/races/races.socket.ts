@@ -4,6 +4,7 @@ import { Server, type DefaultEventsMap, type Socket } from "socket.io";
 import { env } from "../../config/env.js";
 import type { AuthUser } from "../../types/global.js";
 import { fail, HttpError, ok, type ErrorBody, type SuccessBody } from "../../utils/http.js";
+import { RateLimiter } from "../../utils/rateLimit.js";
 import { verifyToken } from "../auth/verifyToken.js";
 import { isBotLevel } from "./bots.js";
 import {
@@ -49,6 +50,10 @@ type RaceSocket = Socket<ClientEvents, ServerEvents, DefaultEventsMap, SocketDat
 const CODE_LENGTH = 5;
 const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no lookalikes
 const PROGRESS_INTERVAL_MS = 100;
+/** Per person. Also makes guessing room codes hopeless. */
+const MAX_ENTERS_PER_MINUTE = 20;
+/** Per connection, for everything together. Even very fast typing stays far below. */
+const MAX_EVENTS_PER_SECOND = 100;
 /** Short texts, so a quick match stays quick. */
 const MATCH_TEXTS: RaceText[] = ["words-25", "quote-medium"];
 
@@ -72,6 +77,8 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
   });
   const rooms = new Map<string, RaceRoom>();
   const pendingProgress = new Map<RaceRoom, NodeJS.Timeout>();
+  const enters = new RateLimiter(MAX_ENTERS_PER_MINUTE, 60_000);
+  const events = new RateLimiter(MAX_EVENTS_PER_SECOND, 1000);
 
   const sendRoom = (room: RaceRoom) => {
     clearTimeout(pendingProgress.get(room)); // the whole room includes distances
@@ -122,6 +129,11 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
     return room;
   };
 
+  const checkEnters = (socket: RaceSocket) => {
+    const wait = enters.take(socket.data.user.id);
+    if (wait) throw new RoomError(`That was a lot of rooms. Try again in ${wait} seconds.`);
+  };
+
   const enter = (socket: RaceSocket, room: RaceRoom) => {
     const { user, room: current } = socket.data;
     if (current && current !== room) {
@@ -158,8 +170,13 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
   io.on("connection", (socket) => {
     const userId = socket.data.user.id;
 
+    socket.use((_event, next) => {
+      if (!events.take(socket.id)) next(); // the rest is dropped
+    });
+
     socket.on("room:create", (text, reply) =>
       answer(reply, () => {
+        checkEnters(socket);
         if (!isRaceText(text)) throw new RoomError("Pick a race text first.");
         const room = openRoom(text);
         enter(socket, room);
@@ -169,6 +186,7 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
 
     socket.on("room:join", (code, reply) =>
       answer(reply, () => {
+        checkEnters(socket);
         const room = typeof code === "string" ? rooms.get(code) : undefined;
         if (!room) throw new RoomError("There is no room with this code. Check it and try again.");
         enter(socket, room);
@@ -178,6 +196,7 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
 
     socket.on("match:find", (_nothing, reply) =>
       answer(reply, () => {
+        checkEnters(socket);
         const waiting = [...rooms.values()].find((r) => r.hasOpenSeat && r !== socket.data.room);
         const room = waiting ?? openRoom(MATCH_TEXTS[randomInt(MATCH_TEXTS.length)], true);
         enter(socket, room);
