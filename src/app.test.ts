@@ -6,11 +6,16 @@ import { recentRaces, type RecentRace } from "./modules/races/races.repository.j
 
 const USER = { id: "u1", name: "Sam", isGuest: false };
 const GUEST = { id: "g1", name: "Guest", isGuest: true };
+const BOARD = { top: [], players: 0, you: null };
 const RACE: RecentRace = { id: "r1", date: 1, against: ["Kim"], place: 1, players: 2, wpm: 60 };
 
 vi.mock("./modules/auth/verifyToken.js", () => ({
   verifyToken: async (token: string) =>
     token === "good" ? USER : token === "guest" ? GUEST : null,
+}));
+vi.mock("./modules/daily/daily.repository.js", () => ({
+  leaderboard: vi.fn(async () => BOARD),
+  saveScore: vi.fn(async () => {}),
 }));
 vi.mock("./modules/results/results.repository.js", () => ({
   syncResults: vi.fn(async () => ({ results: [], days: {}, clearedAt: null, cursor: 1 })),
@@ -70,7 +75,33 @@ describe("signed in", () => {
   });
 });
 
-describe.each(["/api/results/sync"])("POST %s", (path) => {
+describe("daily challenge", () => {
+  it("shows the text and leaderboard signed out, or with a token that has run out", async () => {
+    const res = await request(app).get("/api/daily");
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ words: { length: 30 }, board: BOARD });
+    expect((await request(app).get("/api/daily").set("Authorization", "Bearer bad")).status).toBe(
+      200
+    );
+  });
+
+  it("gives the same text to someone who starts a run", async () => {
+    const { body: today } = await request(app).get("/api/daily");
+    const res = await request(app).post("/api/daily/start").set("Authorization", "Bearer good");
+    expect(res.body.data).toEqual({ day: today.data.day, words: today.data.words });
+  });
+
+  it("refuses a run that was made up", async () => {
+    await request(app).post("/api/daily/start").set("Authorization", "Bearer good");
+    const res = await request(app)
+      .post("/api/daily/finish")
+      .set("Authorization", "Bearer good")
+      .send({ keys: [[100, 1]] });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe.each(["/api/daily/start", "/api/daily/finish", "/api/results/sync"])("POST %s", (path) => {
   it("needs an account", async () => {
     expect((await request(app).post(path)).status).toBe(401);
     const res = await request(app).post(path).set("Authorization", "Bearer guest");

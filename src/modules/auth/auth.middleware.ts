@@ -21,6 +21,13 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
   next();
 };
 
+/** For routes that work signed out: sets `req.user` when there is a valid token. */
+export const optionalAuth: RequestHandler = async (req, _res, next) => {
+  const token = bearerToken(req.headers.authorization);
+  req.user = (token && (await verifyToken(token))) || undefined;
+  next();
+};
+
 /** Rejects guests with 403. Use after requireAuth. */
 export const requireAccount: RequestHandler = (req, _res, next) => {
   if (req.user?.isGuest) throw HttpError.forbidden("Create an account to save this.");
