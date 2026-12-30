@@ -46,6 +46,10 @@ export class HttpError extends Error {
     return new HttpError(404, message);
   }
 
+  static conflict(message: string) {
+    return new HttpError(409, message);
+  }
+
   static tooMany(message = "That was a lot at once. Wait a minute and try again.") {
     return new HttpError(429, message);
   }

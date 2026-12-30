@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
 import app from "./app.js";
+import { saveHandle } from "./modules/profiles/profiles.repository.js";
 import { recentRaces, type RecentRace } from "./modules/races/races.repository.js";
 
 const USER = { id: "u1", name: "Sam", isGuest: false };
@@ -19,6 +20,11 @@ vi.mock("./modules/daily/daily.repository.js", () => ({
 }));
 vi.mock("./modules/results/results.repository.js", () => ({
   syncResults: vi.fn(async () => ({ results: [], days: {}, clearedAt: null, cursor: 1 })),
+}));
+vi.mock("./modules/profiles/profiles.repository.js", () => ({
+  ownProfile: vi.fn(async () => ({ handle: "sam" })),
+  publicProfile: vi.fn(async (handle: string, viewer?: string) => ({ handle, viewer })),
+  saveHandle: vi.fn(async () => {}),
 }));
 vi.mock("./modules/races/races.repository.js", () => ({
   recentRaces: vi.fn(async () => [RACE]),
@@ -107,6 +113,33 @@ describe.each(["/api/daily/start", "/api/daily/finish", "/api/results/sync"])("P
     const res = await request(app).post(path).set("Authorization", "Bearer guest");
     expect(res.status).toBe(403);
     expect(res.body.message).toBe("Create an account to save this.");
+  });
+});
+
+describe("profiles", () => {
+  it("shows a public profile to anyone, whatever the case of the handle", async () => {
+    const res = await request(app).get("/api/profiles/Sam_1");
+    expect(res.body.data).toEqual({ handle: "sam_1" });
+  });
+
+  it.each(["ab", "with space", "admin", 7, undefined])("refuses the handle %j", async (handle) => {
+    const res = await request(app)
+      .put("/api/profiles/me")
+      .set("Authorization", "Bearer good")
+      .send({ handle });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(saveHandle).not.toHaveBeenCalled();
+  });
+
+  it("saves a handle, but not for guests", async () => {
+    const put = (token: string) =>
+      request(app)
+        .put("/api/profiles/me")
+        .set("Authorization", `Bearer ${token}`)
+        .send({ handle: " Sam " });
+    expect((await put("guest")).status).toBe(403);
+    expect((await put("good")).status).toBe(200);
+    expect(saveHandle).toHaveBeenCalledExactlyOnceWith(USER, "sam");
   });
 });
 
