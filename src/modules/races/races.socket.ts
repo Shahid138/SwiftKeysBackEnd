@@ -24,6 +24,7 @@ interface ClientEvents {
   "room:create": (text: unknown, reply: unknown) => void;
   "room:join": (code: unknown, reply: unknown) => void;
   "match:find": (nothing: unknown, reply: unknown) => void;
+  "room:sit": (wantsSeat: unknown) => void;
   "bot:add": (level: unknown) => void;
   "bot:remove": (playerId: unknown) => void;
   "room:ready": (ready: unknown) => void;
@@ -204,6 +205,7 @@ export function attachRaces(server: HttpServer, saveRace: (race: FinishedRace) =
       })
     );
 
+    socket.on("room:sit", (wantsSeat) => socket.data.room?.sit(userId, wantsSeat === true));
     socket.on("bot:add", (level) => {
       if (isBotLevel(level)) socket.data.room?.addBot(userId, level);
     });

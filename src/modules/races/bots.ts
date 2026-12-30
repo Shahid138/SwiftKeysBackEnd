@@ -14,7 +14,19 @@ export const isBotLevel = (value: unknown): value is BotLevel =>
 /** How often bots move. */
 export const BOT_STEP_MS = 250;
 
-const NAMES = ["Pixel", "Turbo", "Comet", "Biscuit", "Widget", "Noodle"];
+/** At least one more than fits in a room. */
+const NAMES = [
+  "Pixel",
+  "Turbo",
+  "Comet",
+  "Biscuit",
+  "Widget",
+  "Noodle",
+  "Gizmo",
+  "Pickle",
+  "Rocket",
+  "Waffle",
+];
 
 const between = (min: number, max: number) => min + Math.random() * (max - min);
 

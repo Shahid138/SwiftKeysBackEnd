@@ -10,7 +10,9 @@ import {
 } from "./bots.js";
 import { makeRaceText, type RaceText } from "./raceText.js";
 
-export const MAX_PLAYERS = 4;
+/** Seats in a room for friends. */
+export const MAX_PLAYERS = 8;
+export const MAX_WATCHERS = 20;
 export const COUNTDOWN_STEP_MS = 800;
 /** How long a seat is kept after the connection drops, so a reload can come back. */
 export const DISCONNECT_GRACE_MS = 10_000;
@@ -24,6 +26,8 @@ const MIN_RACE_MS = 30_000;
 
 /** Quick match: how long to look for people before bots take the empty seats. */
 export const MATCH_WAIT_S = 10;
+/** Quick match: seats, and the race starts at once when they are taken. */
+const MATCH_SEATS = 4;
 /** Quick match: bots join until there are this many players. */
 const MATCH_PLAYERS = 3;
 
@@ -38,10 +42,22 @@ export interface FinishStats {
   consistency: number;
 }
 
-interface Player {
+/** Anyone in the room, playing or watching. */
+interface Member {
   /** Made for this room, so players never see each other's account id. */
   id: string;
   user: AuthUser;
+  /** Open connections: more than one when the same person has several tabs. */
+  sockets: Set<string>;
+  dropTimer?: NodeJS.Timeout;
+}
+
+interface Watcher extends Member {
+  /** Gets a seat as soon as one is free between races. */
+  wantsSeat: boolean;
+}
+
+interface Player extends Member {
   ready: boolean;
   progress: number;
   wpm: number;
@@ -49,9 +65,6 @@ interface Player {
   stats: FinishStats | null;
   /** Set for players run by the server. They have no connections. */
   bot?: { level: BotLevel; wpm: number };
-  /** Open connections: more than one when the same person has several tabs. */
-  sockets: Set<string>;
-  dropTimer?: NodeJS.Timeout;
 }
 
 export interface PlayerView {
@@ -70,8 +83,14 @@ export interface RoomView {
   phase: RacePhase;
   text: RaceText;
   hostId: string;
+  /** Not in `players` for someone who is watching. */
   youId: string;
   players: PlayerView[];
+  seats: number;
+  /** Names of the people watching. */
+  watchers: string[];
+  /** You are watching, and get a seat when one is free. */
+  wantsSeat: boolean;
   countdown: number;
   round: number;
   words: string[];
@@ -110,6 +129,7 @@ export class RoomError extends Error {}
 export class RaceRoom {
   private phase: RacePhase = "lobby";
   private players: Player[] = [];
+  private watchers: Watcher[] = [];
   /** Everyone who started the current race, including people who left since. */
   private racers: Player[] = [];
   private hostId = "";
@@ -130,40 +150,60 @@ export class RaceRoom {
 
   /** Whether quick match can put someone here. */
   get hasOpenSeat(): boolean {
-    return this.open && this.phase === "lobby" && this.players.length < MAX_PLAYERS;
+    return this.open && this.phase === "lobby" && this.players.length < this.seats;
   }
 
+  private get seats(): number {
+    return this.open ? MATCH_SEATS : MAX_PLAYERS;
+  }
+
+  /** Takes a seat, or a place to watch from when the race is on or every seat is taken. */
   join(user: AuthUser, socketId: string): void {
-    const existing = this.find(user.id);
+    const existing = this.findMember(user.id);
     if (existing) {
       clearTimeout(existing.dropTimer);
       existing.sockets.add(socketId);
       this.events.onChange(this);
       return;
     }
-    if (this.phase !== "lobby") {
-      throw new RoomError("This room is in the middle of a race. Try again when it is over.");
-    }
-    if (this.players.length >= MAX_PLAYERS) {
-      // A person always gets a bot's seat.
-      const bot = this.players.filter((p) => p.bot).pop();
-      if (!bot) throw new RoomError("This room is full.");
-      this.players = this.players.filter((p) => p !== bot);
-    }
+    const canSit =
+      this.phase === "lobby" &&
+      (this.players.length < this.seats || this.players.some((p) => p.bot));
+    if (!canSit && this.watchers.length >= MAX_WATCHERS) throw new RoomError("This room is full.");
+    this.watchers.push({
+      id: randomUUID(),
+      user,
+      sockets: new Set([socketId]),
+      wantsSeat: true,
+    });
+    if (this.phase === "lobby") this.fillSeats();
+    this.events.onChange(this);
+  }
 
-    const player = this.seat(user);
-    player.sockets.add(socketId);
-    this.hostId ||= player.id;
-    if (this.open) {
-      if (this.players.length === MAX_PLAYERS) return this.beginCountdown();
-      if (this.startsIn === null) this.waitForMatch();
+  /** Between watching and playing. During a race it only says what you want afterwards. */
+  sit(userId: string, wantsSeat: boolean): void {
+    const watcher = this.watchers.find((w) => w.user.id === userId);
+    if (watcher) {
+      watcher.wantsSeat = wantsSeat;
+      if (this.phase === "lobby") this.fillSeats();
+      this.events.onChange(this);
+      return;
     }
+    const player = this.find(userId);
+    // The last player can't stand up: someone has to be the host.
+    if (!player || wantsSeat || this.phase !== "lobby" || this.open) return;
+    if (this.people.length < 2 || this.watchers.length >= MAX_WATCHERS) return;
+    const { id, user, sockets, dropTimer } = player;
+    this.players = this.players.filter((p) => p !== player);
+    this.watchers.push({ id, user, sockets, dropTimer, wantsSeat: false });
+    this.passOnHost();
+    this.fillSeats();
     this.events.onChange(this);
   }
 
   addBot(userId: string, level: BotLevel): void {
     if (!this.isHost(userId) || this.phase !== "lobby") return;
-    if (this.players.length >= MAX_PLAYERS) return;
+    if (this.players.length >= this.seats) return;
     this.seatBot(level);
     this.events.onChange(this);
   }
@@ -177,10 +217,10 @@ export class RaceRoom {
 
   /** A connection closed. Leaving on purpose gives up the seat at once. */
   disconnect(userId: string, socketId: string, onPurpose: boolean): void {
-    const player = this.find(userId);
-    if (!player?.sockets.delete(socketId) || player.sockets.size > 0) return;
-    if (onPurpose) this.remove(player);
-    else player.dropTimer = setTimeout(() => this.remove(player), DISCONNECT_GRACE_MS);
+    const member = this.findMember(userId);
+    if (!member?.sockets.delete(socketId) || member.sockets.size > 0) return;
+    if (onPurpose) this.remove(userId);
+    else member.dropTimer = setTimeout(() => this.remove(userId), DISCONNECT_GRACE_MS);
   }
 
   setReady(userId: string, ready: boolean): void {
@@ -202,7 +242,9 @@ export class RaceRoom {
   }
 
   rematch(userId: string): void {
-    if (this.find(userId) && this.phase === "finished") this.beginCountdown();
+    if (!this.find(userId) || this.phase !== "finished") return;
+    this.fillSeats();
+    this.beginCountdown();
   }
 
   returnToLobby(userId: string): void {
@@ -232,7 +274,8 @@ export class RaceRoom {
   /** Open connections with the room as each of them should see it. */
   views(): { sockets: string[]; view: RoomView }[] {
     const players = this.playerViews();
-    return this.players.map((p) => ({
+    const watchers = this.watchers.map((w) => w.user.name);
+    return [...this.players, ...this.watchers].map((p) => ({
       sockets: [...p.sockets],
       view: {
         code: this.code,
@@ -241,6 +284,9 @@ export class RaceRoom {
         hostId: this.hostId,
         youId: p.id,
         players,
+        seats: this.seats,
+        watchers,
+        wantsSeat: "wantsSeat" in p && p.wantsSeat,
         countdown: this.countdown,
         round: this.round,
         words: this.words,
@@ -266,7 +312,7 @@ export class RaceRoom {
   /** Stops every timer. The room must not be used afterwards. */
   close(): void {
     this.stopTimers();
-    this.players.forEach((p) => clearTimeout(p.dropTimer));
+    [...this.players, ...this.watchers].forEach((p) => clearTimeout(p.dropTimer));
   }
 
   private get length(): number {
@@ -277,25 +323,46 @@ export class RaceRoom {
     return this.players.filter((p) => !p.bot);
   }
 
-  private seat(user: AuthUser): Player {
+  private seat(member: Member): Player {
     const player: Player = {
-      id: randomUUID(),
-      user,
+      ...member,
       ready: false,
       progress: 0,
       wpm: 0,
       place: null,
       stats: null,
-      sockets: new Set(),
     };
     this.players.push(player);
     return player;
   }
 
   private seatBot(level: BotLevel): void {
-    const bot = this.seat(makeBotUser(this.players.map((p) => p.user.name)));
+    const user = makeBotUser(this.players.map((p) => p.user.name));
+    const bot = this.seat({ id: randomUUID(), user, sockets: new Set() });
     bot.bot = { level, wpm: 0 };
     bot.ready = true;
+  }
+
+  /** Seats the people waiting for one, first come first served. A person always gets a bot's seat. */
+  private fillSeats(): void {
+    for (const watcher of this.watchers.filter((w) => w.wantsSeat)) {
+      if (this.players.length >= this.seats) {
+        const bot = this.players.filter((p) => p.bot).pop();
+        if (!bot) break;
+        this.players = this.players.filter((p) => p !== bot);
+      }
+      this.watchers = this.watchers.filter((w) => w !== watcher);
+      const { id, user, sockets, dropTimer } = watcher;
+      this.seat({ id, user, sockets, dropTimer });
+    }
+    this.passOnHost();
+    if (!this.open || this.phase !== "lobby") return;
+    if (this.players.length === this.seats) this.beginCountdown();
+    else if (this.startsIn === null) this.waitForMatch();
+  }
+
+  private passOnHost(): void {
+    if (!this.people.some((p) => p.id === this.hostId)) this.hostId = this.people[0]?.id ?? "";
   }
 
   private placeNext(player: Player, wpm: number): void {
@@ -306,6 +373,10 @@ export class RaceRoom {
 
   private find(userId: string): Player | undefined {
     return this.players.find((p) => p.user.id === userId);
+  }
+
+  private findMember(userId: string): Member | undefined {
+    return this.find(userId) ?? this.watchers.find((w) => w.user.id === userId);
   }
 
   /** Nobody is in charge of an open room. */
@@ -324,16 +395,24 @@ export class RaceRoom {
     this.timers = [];
   }
 
-  private remove(player: Player): void {
-    clearTimeout(player.dropTimer);
-    this.players = this.players.filter((p) => p !== player);
+  private remove(userId: string): void {
+    clearTimeout(this.findMember(userId)?.dropTimer);
+    this.players = this.players.filter((p) => p.user.id !== userId);
+    this.watchers = this.watchers.filter((w) => w.user.id !== userId);
     if (this.people.length === 0) {
       if (this.phase === "racing") this.endRace();
+      if (this.watchers.length) {
+        // The room is theirs now, also for those who only came to watch.
+        this.watchers.forEach((w) => (w.wantsSeat = true));
+        this.openLobby();
+        return;
+      }
       this.close();
       this.events.onEmpty(this);
       return;
     }
-    if (player.id === this.hostId) this.hostId = this.people[0].id;
+    this.passOnHost();
+    if (this.phase === "lobby") this.fillSeats();
     if (this.phase === "countdown" && this.players.length < 2) this.openLobby();
     else if (!this.endIfDone()) this.events.onChange(this);
   }
@@ -346,8 +425,9 @@ export class RaceRoom {
     if (this.open) {
       // Free the bots' seats, in case people come along this time.
       this.players = this.people;
-      this.waitForMatch();
+      this.startsIn = null;
     }
+    this.fillSeats();
     this.events.onChange(this);
   }
 

@@ -3,6 +3,8 @@ import {
   COUNTDOWN_STEP_MS,
   DISCONNECT_GRACE_MS,
   MATCH_WAIT_S,
+  MAX_PLAYERS,
+  MAX_WATCHERS,
   RaceRoom,
   type FinishedRace,
   type RoomView,
@@ -56,9 +58,30 @@ describe("lobby", () => {
     expect(JSON.stringify(seenBy("b").players)).not.toMatch(/"[ab]"/);
   });
 
-  it("seats four people and turns away the fifth", () => {
-    join("a", "b", "c", "d");
-    expect(() => join("e")).toThrow("This room is full.");
+  it("seats eight people, and lets more watch until a seat is free", () => {
+    join("a", "b", "c", "d", "e", "f", "g", "h", "i");
+    expect(seenBy("a").players).toHaveLength(MAX_PLAYERS);
+    expect(seenBy("i")).toMatchObject({ watchers: ["I"], wantsSeat: true });
+    room.disconnect("b", "b-1", true);
+    expect(you("i").name).toBe("I");
+    expect(seenBy("a").watchers).toEqual([]);
+  });
+
+  it("turns people away when nobody else can watch", () => {
+    const many = Array.from({ length: MAX_PLAYERS + MAX_WATCHERS }, (_, i) => `p${i}`);
+    join(...many);
+    expect(() => join("late")).toThrow("This room is full.");
+  });
+
+  it("lets a player watch instead, and come back", () => {
+    join("a", "b");
+    room.sit("a", false);
+    expect(seenBy("a")).toMatchObject({ watchers: ["A"], wantsSeat: false });
+    expect(seenBy("a").hostId).toBe(seenBy("b").youId);
+    room.sit("b", false); // the last player has to stay
+    expect(seenBy("b").players).toHaveLength(1);
+    room.sit("a", true);
+    expect(seenBy("a").players).toHaveLength(2);
   });
 
   it("gives someone with two tabs one seat, until both are closed", () => {
@@ -143,9 +166,36 @@ describe("race", () => {
     expect(you("a").progress).toBeLessThan(1);
   });
 
-  it("turns away new people but lets a dropped player come back", () => {
+  it("lets new people watch, and seats them for the next race", () => {
     startRace("a", "b");
-    expect(() => join("c")).toThrow("middle of a race");
+    join("c", "d");
+    room.sit("d", false);
+    expect(seenBy("c")).toMatchObject({ phase: "racing", players: { length: 2 } });
+    room.setProgress("c", 0.5);
+    room.rematch("c"); // only players can
+    vi.advanceTimersByTime(30_000);
+    room.finish("a", STATS);
+    room.finish("b", STATS);
+    expect(saved[0].results).toHaveLength(2);
+    room.rematch("a");
+    expect(seenBy("a").players.map((p) => p.name)).toEqual(["A", "B", "C"]);
+    expect(seenBy("a").watchers).toEqual(["D"]);
+  });
+
+  it("gives the room to the people watching when every player leaves", () => {
+    startRace("a", "b");
+    join("c");
+    room.sit("c", false);
+    room.disconnect("a", "a-1", true);
+    room.disconnect("b", "b-1", true);
+    expect(empty).toBe(false);
+    expect(seenBy("c")).toMatchObject({ phase: "lobby", hostId: you("c").id });
+    room.disconnect("c", "c-1", true);
+    expect(empty).toBe(true);
+  });
+
+  it("lets a dropped player come back", () => {
+    startRace("a", "b");
     room.setProgress("b", 0.5);
     room.disconnect("b", "b-1", false);
     vi.advanceTimersByTime(DISCONNECT_GRACE_MS - 1);
@@ -207,11 +257,12 @@ describe("bots", () => {
 
   it("gives a bot's seat to a person when the room is full", () => {
     join("a");
-    for (let i = 0; i < 5; i++) room.addBot("a", "easy");
-    expect(seenBy("a").players).toHaveLength(4);
+    for (let i = 0; i < 9; i++) room.addBot("a", "easy");
+    expect(seenBy("a").players).toHaveLength(MAX_PLAYERS);
+    expect(new Set(bots().map((b) => b.name)).size).toBe(7);
     join("b");
-    expect(seenBy("a").players).toHaveLength(4);
-    expect(bots()).toHaveLength(2);
+    expect(seenBy("a").players).toHaveLength(MAX_PLAYERS);
+    expect(bots()).toHaveLength(6);
   });
 
   it("race at about their level and take places", () => {
